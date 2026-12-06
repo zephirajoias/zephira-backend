@@ -62,7 +62,6 @@ export class CategoriasController {
     @UploadedFile() file: Express.Multer.File,
   ): Promise<any> {
     try {
-      console.log(file);
       const result = await this.categoriasService.createCategoria(dto, file);
       return res.status(200).send(result);
     } catch (err) {

@@ -46,8 +46,9 @@ export class AuthController {
 
       return res.status(200).json(tokenData);
     } catch (err) {
-      console.log(err);
-      return res.status(401).json(err);
+      // Sem log do erro nem do corpo: o filtro global devolve o 401 com a
+      // mensagem e nada da tentativa de login vai pro log.
+      throw err;
     }
   }
 

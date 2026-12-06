@@ -2,15 +2,40 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsIn,
+  Matches,
+  MaxLength,
   IsInt,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
   IsPositive,
   IsString,
   Min,
   ValidateNested,
 } from 'class-validator';
+import {
+  CHAVE_DE_FOTO,
+  CORRENTES,
+  ENVIOS,
+  TAMANHO_MAXIMO_FRASE,
+} from 'src/common/personalizacao';
+
+export class PersonalizacaoDto {
+  @IsIn(Object.keys(CORRENTES))
+  CORRENTE: keyof typeof CORRENTES;
+
+  @IsIn(ENVIOS)
+  ENVIO: (typeof ENVIOS)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(TAMANHO_MAXIMO_FRASE)
+  FRASE?: string;
+
+  @IsOptional()
+  @Matches(CHAVE_DE_FOTO)
+  FOTO?: string;
+}
 
 export class CheckoutItemDto {
   @IsInt()
@@ -20,6 +45,12 @@ export class CheckoutItemDto {
   @IsInt()
   @IsPositive()
   QT_ITEM: number;
+
+  // Só pra colar personalizável.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PersonalizacaoDto)
+  PERSONALIZACAO?: PersonalizacaoDto;
 }
 
 export class CheckoutDto {
@@ -42,14 +73,11 @@ export class CheckoutDto {
   @IsNotEmpty()
   DS_CODIGO_PROMOCIONAL?: string;
 
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  VL_FRETE?: number;
-
-  @IsOptional()
+  // Obrigatório: 0 = retirada na loja, qualquer outro = serviço da
+  // SuperFrete. O valor do frete NUNCA vem do cliente (não existe VL_FRETE
+  // aqui de propósito): o servidor recalcula a partir do serviço escolhido.
   @Type(() => Number)
   @IsInt()
-  CD_SERVICO_FRETE?: number;
+  @Min(0)
+  CD_SERVICO_FRETE: number;
 }

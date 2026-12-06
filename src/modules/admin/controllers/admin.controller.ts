@@ -1,4 +1,5 @@
 import {
+  Logger,
   Body,
   Controller,
   Delete,
@@ -11,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { erroParaLog } from 'src/common/mascarar-log';
 import { Response } from 'express';
 import { CreateAdminDto, loginAdminDto } from '../dto/create-admin.dto';
 import {
@@ -24,6 +26,8 @@ import { AdminService } from '../services/admin.service';
 
 @Controller('admin')
 export class AdminController {
+  private readonly logger = new Logger(AdminController.name);
+
   constructor(private readonly adminService: AdminService) {}
 
   @UseGuards(AdminJwtGuard)
@@ -44,8 +48,7 @@ export class AdminController {
     @Res() res: Response,
   ): Promise<any> {
     try {
-      const response = await this.adminService.create(createAdminDto);
-      console.log(response);
+      await this.adminService.create(createAdminDto);
       return res.status(201).send('Sucesso');
     } catch (error) {
       throw error;
@@ -99,7 +102,7 @@ export class AdminController {
       const response = await this.adminService.forgotPassword(email);
       return res.status(200).json(response);
     } catch (err) {
-      console.log(err);
+      this.logger.error(`forgot-password falhou: ${erroParaLog(err)}`);
       return res
         .status(500)
         .json({ message: 'Erro ao processar a solicitação.' });
@@ -109,7 +112,6 @@ export class AdminController {
   @UseGuards(AdminJwtGuard) // Protege a rota
   @Put('me/password')
   async changePassword(@Body() updatePasswordDto: UpdatePasswordDto) {
-    console.log(updatePasswordDto);
     return this.adminService.updatePassword(updatePasswordDto);
   }
 

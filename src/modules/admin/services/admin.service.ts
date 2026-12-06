@@ -138,7 +138,6 @@ export class AdminService {
   }
 
   async deleteAdmin(id: number): Promise<void> {
-    console.log(id);
     await this.prismaService.uSUARIO.delete({
       where: { CD_USUARIO: Number(id) },
     });
@@ -810,6 +809,7 @@ ORDER BY
     c."NM_CATEGORIA",
     p."VL_PRECO",
     p."VL_PRECO_PROMOCIONAL",
+    CASE WHEN p."DS_METADADOS"->>'personalizavel' = 'true' THEN 'S' ELSE 'N' END AS "SN_PERSONALIZAVEL",
     COALESCE(vp."QT_ESTOQUE", 0) AS "QT_ESTOQUE",
     CASE
         WHEN COALESCE(vp."QT_ESTOQUE", 0) <= 0 THEN 'Esgotado'

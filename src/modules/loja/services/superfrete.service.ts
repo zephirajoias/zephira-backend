@@ -221,7 +221,10 @@ export class SuperFreteService {
           servico: opcao.name,
           preco: freteGratis ? 0 : Number(opcao.price),
           prazoDias: opcao.delivery_time,
-        }));
+        }))
+        // Preço ilegível (NaN) ou negativo nunca vira opção: viraria o
+        // valor cobrado no pedido.
+        .filter((opcao) => Number.isFinite(opcao.preco) && opcao.preco >= 0);
 
       return [...opcoesValidas, OPCAO_RETIRADA];
     } catch (err) {

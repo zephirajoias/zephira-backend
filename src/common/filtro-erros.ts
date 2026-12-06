@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
+import { erroParaLog } from './mascarar-log';
 
 /**
  * Resposta de erro única pra API inteira. Antes, cada rota devolvia o erro
@@ -34,7 +35,11 @@ export class FiltroErros implements ExceptionFilter {
       const corpo = erro.getResponse();
       return res
         .status(status)
-        .json(typeof corpo === 'string' ? { statusCode: status, message: corpo } : corpo);
+        .json(
+          typeof corpo === 'string'
+            ? { statusCode: status, message: corpo }
+            : corpo,
+        );
     }
 
     if (erro instanceof Prisma.PrismaClientKnownRequestError) {
@@ -47,7 +52,8 @@ export class FiltroErros implements ExceptionFilter {
     }
 
     this.logger.error(
-      `${req.method} ${req.originalUrl}: ${erro instanceof Error ? erro.stack : JSON.stringify(erro)}`,
+      // Só o caminho (a query pode levar código/token) e o erro mascarado.
+      `${req.method} ${req.originalUrl.split('?')[0]}: ${erroParaLog(erro)}`,
     );
     return res.status(500).json({
       statusCode: 500,
@@ -61,6 +67,7 @@ const ERROS_PRISMA: Record<string, { status: number; message: string }> = {
   P2002: { status: 409, message: 'Já existe um registro com esses dados.' },
   P2003: {
     status: 409,
-    message: 'Este registro está ligado a outros dados e não pode ser alterado assim.',
+    message:
+      'Este registro está ligado a outros dados e não pode ser alterado assim.',
   },
 };

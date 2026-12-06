@@ -4,13 +4,49 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import { personalizacaoDoItem } from 'src/common/personalizacao';
+import { linkDaFoto } from 'src/common/personalizacao-foto';
+import { CAMPOS_PEDIDO, pedidoTemColunaCupom } from 'src/common/campos-pedido';
 import { EmailService } from 'src/common/email/email.service';
+import {
+  comFotoDoItem,
+  SELECT_FOTO_DA_VARIACAO,
+  SELECT_FOTO_DO_PRODUTO,
+} from 'src/common/foto-item-pedido';
 import { cancelarSePendente } from 'src/common/estoque-pedido';
 import { PrismaService } from 'src/prisma/services/prisma.service';
 import { CheckoutDto } from '../dto/checkout.dto';
 import { PagamentoService } from './pagamento.service';
 import { ID_SERVICO_RETIRADA, SuperFreteService } from './superfrete.service';
+
+const emCentavos = (valor: number) => Math.round(valor * 100) / 100;
+
+/**
+ * Menor total que um pedido pode ter. Todo pedido é pago pelo Mercado Pago,
+ * que não cria cobrança de R$ 0 e recusa valores muito baixos (o piso muda
+ * por meio de pagamento). Um cupom de 100%, ou de valor fixo maior que a
+ * compra, com retirada, daria total zero: o pedido nasceria PENDENTE sem
+ * link de pagamento e ficaria travando a peça até expirar. Por isso o
+ * checkout RECUSA (não reduz o desconto por conta própria): o cliente vê o
+ * motivo e decide. Se a loja quiser pedido 100% grátis, precisa de um fluxo
+ * próprio que não passe pelo Mercado Pago.
+ */
+export const VL_TOTAL_MINIMO_PEDIDO = 1;
+
+function conferirTotalDoPedido(total: number): void {
+  if (!Number.isFinite(total) || total < 0) {
+    throw new BadRequestException(
+      'Não foi possível calcular o total do pedido.',
+    );
+  }
+  if (total < VL_TOTAL_MINIMO_PEDIDO) {
+    throw new BadRequestException(
+      `Com esse cupom o total do pedido fica abaixo do mínimo de R$ ${VL_TOTAL_MINIMO_PEDIDO.toFixed(2).replace('.', ',')} para pagamento. Retire o cupom ou adicione mais itens.`,
+    );
+  }
+}
 
 @Injectable()
 export class PedidosService {
@@ -34,9 +70,7 @@ export class PedidosService {
     ]);
 
     if (!endereco || endereco.CD_USUARIO !== cd_usuario) {
-      throw new ForbiddenException(
-        'Endereço inválido ou não pertence a você.',
-      );
+      throw new ForbiddenException('Endereço inválido ou não pertence a você.');
     }
 
     // O carrinho só é esvaziado depois do pagamento. Se o cliente desistiu no
@@ -51,7 +85,9 @@ export class PedidosService {
       await cancelarSePendente(this.prismaService, CD_PEDIDO);
     }
 
-    const cdVariacoes = dto.itens.map((item) => item.CD_VARIACAO);
+    // Sem repetição: dois colares iguais com fotos diferentes são dois itens
+    // da mesma variação.
+    const cdVariacoes = [...new Set(dto.itens.map((item) => item.CD_VARIACAO))];
 
     const variacoes = await this.prismaService.vARIACOES_PRODUTO.findMany({
       where: { CD_VARIACAO: { in: cdVariacoes } },
@@ -64,13 +100,19 @@ export class PedidosService {
       );
     }
 
-    const variacoesPorId = new Map(
-      variacoes.map((v) => [v.CD_VARIACAO, v]),
-    );
+    const variacoesPorId = new Map(variacoes.map((v) => [v.CD_VARIACAO, v]));
 
     let subtotal = 0;
     const itensParaCriar = dto.itens.map((item) => {
       const variacao = variacoesPorId.get(item.CD_VARIACAO)!;
+
+      // Produto desativado no admin some da loja, mas o CD_VARIACAO continua
+      // existindo: sem esta conferência dava pra comprar mandando o id direto.
+      if (variacao.PRODUTOS.SN_ATIVO !== 'S') {
+        throw new BadRequestException(
+          `O produto "${variacao.PRODUTOS.NM_PRODUTO}" não está mais disponível.`,
+        );
+      }
 
       if (variacao.QT_ESTOQUE < item.QT_ITEM) {
         throw new BadRequestException(
@@ -84,7 +126,13 @@ export class PedidosService {
       const totalItem = precoUnitario * item.QT_ITEM;
       subtotal += totalItem;
 
+      const personalizacao = personalizacaoDoItem(
+        variacao.PRODUTOS,
+        item.PERSONALIZACAO,
+      );
+
       return {
+        ...(personalizacao ? { DS_PERSONALIZACAO: personalizacao } : {}),
         CD_VARIACAO: variacao.CD_VARIACAO,
         NM_PRODUTO_SNAPSHOT: variacao.PRODUTOS.NM_PRODUTO,
         CD_SKU_SNAPSHOT: variacao.CD_SKU,
@@ -94,68 +142,105 @@ export class PedidosService {
       };
     });
 
-    let desconto = 0;
-    let promocao: { CD_PROMOCAO: number } | null = null;
-    let frete = dto.VL_FRETE ?? 0;
-    // Retirada na loja: sem frete, sem reserva de envio na SuperFrete (ver
-    // bloco mais abaixo). CD_SERVICO_FRETE === 0 não pode cair no `if
-    // (dto.CD_SERVICO_FRETE)` de baixo porque 0 é falsy em JS.
-    const ehRetirada = dto.CD_SERVICO_FRETE === ID_SERVICO_RETIRADA;
+    subtotal = emCentavos(subtotal);
 
-    if (ehRetirada) {
-      frete = 0;
-    } else if (dto.CD_SERVICO_FRETE) {
-      // subtotal pro mesmo cálculo de frete grátis (VL_FRETE_GRATIS_MINIMO)
-      // que o carrinho já aplicou ao mostrar as opções — sem isso o
-      // checkout ignoraria o frete grátis e cobraria o preço cheio.
-      const opcoesFrete = await this.superFreteService.calcularFrete(
-        endereco.NR_CEP,
-        subtotal,
-      );
-      const opcaoEscolhida = opcoesFrete.find(
-        (o) => o.idServico === dto.CD_SERVICO_FRETE,
-      );
-
-      if (!opcaoEscolhida) {
+    for (const item of itensParaCriar) {
+      const foto = item.DS_PERSONALIZACAO?.FOTO;
+      if (foto && !(await linkDaFoto(foto))) {
         throw new BadRequestException(
-          'Opção de frete inválida ou expirada, recalcule o frete.',
+          `Não achei a foto de "${item.NM_PRODUTO_SNAPSHOT}". Envie de novo.`,
         );
       }
-
-      frete = opcaoEscolhida.preco;
     }
 
+    // O frete NUNCA vem do corpo da requisição: o servidor sempre recalcula
+    // a partir do serviço escolhido, do CEP do endereço e do subtotal dele.
+    // Antes, um checkout sem CD_SERVICO_FRETE passava com o VL_FRETE que o
+    // cliente mandasse (inclusive zero).
+    if (
+      typeof dto.CD_SERVICO_FRETE !== 'number' ||
+      !Number.isInteger(dto.CD_SERVICO_FRETE)
+    ) {
+      throw new BadRequestException('Escolha uma opção de frete ou retirada.');
+    }
+    const cdServicoFrete = dto.CD_SERVICO_FRETE;
+    // Retirada na loja: sem frete e sem reserva de envio na SuperFrete.
+    const ehRetirada = cdServicoFrete === ID_SERVICO_RETIRADA;
+    const freteBase = ehRetirada
+      ? 0
+      : await this.freteDoServico(cdServicoFrete, endereco.NR_CEP, subtotal);
+
+    // Confere o cupom cedo só pra recusar antes de abrir a transação. O que
+    // vale é a conferência de dentro da transação, junto com o uso do cupom.
+    let gravaCupomNoPedido = false;
     if (dto.DS_CODIGO_PROMOCIONAL) {
-      const resultado = await this.validarCupom(
+      const previa = await this.validarCupom(
         dto.DS_CODIGO_PROMOCIONAL,
         subtotal,
       );
-      desconto = resultado.desconto;
-      promocao = resultado.promocao;
-      if (resultado.freteGratis) frete = 0;
+      conferirTotalDoPedido(
+        emCentavos(
+          subtotal - previa.desconto + (previa.freteGratis ? 0 : freteBase),
+        ),
+      );
+      // Conferido fora da transação: lá dentro, uma consulta que falha
+      // derruba o pedido inteiro. Sem a coluna (migração pendente), o pedido
+      // sai igual, só sem guardar qual cupom usou.
+      gravaCupomNoPedido = await pedidoTemColunaCupom(this.prismaService);
+    } else {
+      conferirTotalDoPedido(emCentavos(subtotal + freteBase));
     }
 
-    const total = subtotal - desconto + frete;
-
     const pedido = await this.prismaService.$transaction(async (tx: any) => {
+      let desconto = 0;
+      let frete = freteBase;
+      let cdPromocao: number | null = null;
+
+      // Primeiro passo da transação: se o cupom não puder ser usado, nada
+      // mais acontece (nem estoque, nem pedido).
+      if (dto.DS_CODIGO_PROMOCIONAL) {
+        const cupom = await this.consumirCupom(
+          tx,
+          dto.DS_CODIGO_PROMOCIONAL,
+          subtotal,
+        );
+        desconto = cupom.desconto;
+        cdPromocao = cupom.cdPromocao;
+        if (cupom.freteGratis) frete = 0;
+      }
+
+      // Lança (e desfaz o uso do cupom) se o total ficar negativo, zerado
+      // ou abaixo do mínimo: ver VL_TOTAL_MINIMO_PEDIDO.
+      const total = emCentavos(subtotal - desconto + frete);
+      conferirTotalDoPedido(total);
+
       for (const item of dto.itens) {
+        // Existência, produto ativo e estoque conferidos no próprio UPDATE:
+        // o produto pode ter sido desativado, ou a última peça vendida,
+        // depois da leitura lá de cima.
         const resultado = await tx.vARIACOES_PRODUTO.updateMany({
           where: {
             CD_VARIACAO: item.CD_VARIACAO,
             QT_ESTOQUE: { gte: item.QT_ITEM },
+            PRODUTOS: { SN_ATIVO: 'S' },
           },
           data: { QT_ESTOQUE: { decrement: item.QT_ITEM } },
         });
 
         if (resultado.count === 0) {
           throw new BadRequestException(
-            `Estoque insuficiente para a variação ${item.CD_VARIACAO}.`,
+            `Um dos itens ficou indisponível ou sem estoque (variação ${item.CD_VARIACAO}). Atualize o carrinho.`,
           );
         }
       }
 
       const pedidoCriado = await tx.pEDIDOS.create({
         data: {
+          // Qual cupom o pedido usou, pra devolver o uso se for cancelado
+          // (ver common/estoque-pedido.ts).
+          ...(gravaCupomNoPedido && cdPromocao !== null
+            ? { CD_PROMOCAO: cdPromocao }
+            : {}),
           CD_USUARIO: cd_usuario,
           VL_SUBTOTAL: subtotal,
           VL_DESCONTO: desconto,
@@ -181,15 +266,8 @@ export class PedidosService {
             createMany: { data: itensParaCriar },
           },
         },
-        include: { ITENS_PEDIDO: true },
+        select: { ...CAMPOS_PEDIDO, ITENS_PEDIDO: true },
       });
-
-      if (promocao) {
-        await tx.pROMOCOES.update({
-          where: { CD_PROMOCAO: promocao.CD_PROMOCAO },
-          data: { QT_USOS_ATUAL: { increment: 1 } },
-        });
-      }
 
       return pedidoCriado;
     });
@@ -205,10 +283,10 @@ export class PedidosService {
       );
     }
 
-    if (dto.CD_SERVICO_FRETE && !ehRetirada && usuario) {
+    if (!ehRetirada && usuario) {
       try {
         const envio = await this.superFreteService.reservarEnvio(
-          dto.CD_SERVICO_FRETE,
+          cdServicoFrete,
           {
             nome: usuario.NM_USUARIO,
             cep: endereco.NR_CEP,
@@ -231,6 +309,7 @@ export class PedidosService {
           await this.prismaService.pEDIDOS.update({
             where: { CD_PEDIDO: pedido.CD_PEDIDO },
             data: { CD_RASTREIO: envio.cartId },
+            select: { CD_PEDIDO: true },
           });
         }
       } catch (err) {
@@ -246,19 +325,101 @@ export class PedidosService {
     return { ...pedido, checkoutUrl };
   }
 
-  // Validação de verdade do cupom (usada no checkout, que também incrementa
-  // QT_USOS_ATUAL na transação). Extraída pra ser reaproveitada pelo preview
-  // do carrinho sem duplicar as regras (status/validade/limite/mínimo).
+  // Preço do serviço de entrega escolhido, sempre recalculado aqui. O
+  // subtotal entra pro frete grátis (VL_FRETE_GRATIS_MINIMO), que só o
+  // servidor aplica.
+  private async freteDoServico(
+    cdServico: number,
+    cep: string,
+    subtotal: number,
+  ): Promise<number> {
+    const opcoes = await this.superFreteService.calcularFrete(cep, subtotal);
+    const entregas = opcoes.filter((o) => o.idServico !== ID_SERVICO_RETIRADA);
+
+    // calcularFrete devolve só a retirada quando a SuperFrete está fora do
+    // ar ou sem configuração. Pedido de entrega não passa sem frete calculado.
+    if (entregas.length === 0) {
+      throw new ServiceUnavailableException(
+        'Não foi possível calcular o frete agora. Tente de novo em instantes ou escolha a retirada.',
+      );
+    }
+
+    const escolhida = entregas.find((o) => o.idServico === cdServico);
+    if (
+      !escolhida ||
+      !Number.isFinite(escolhida.preco) ||
+      escolhida.preco < 0
+    ) {
+      throw new BadRequestException(
+        'Opção de frete inválida ou expirada, recalcule o frete.',
+      );
+    }
+
+    return emCentavos(escolhida.preco);
+  }
+
+  /**
+   * Usa o cupom dentro da transação do pedido: confere tudo de novo (ativo,
+   * validade, pedido mínimo) e só conta o uso se ainda houver saldo. Se duas
+   * compras chegarem juntas com um cupom de uso único, o banco deixa só uma
+   * passar pelo updateMany; a outra recebe count 0 e a transação inteira é
+   * desfeita.
+   */
+  private async consumirCupom(
+    tx: any,
+    codigo: string,
+    subtotal: number,
+  ): Promise<{ desconto: number; freteGratis: boolean; cdPromocao: number }> {
+    const cupom = await this.validarCupom(codigo, subtotal, tx);
+    const cdPromocao = cupom.promocao.CD_PROMOCAO;
+
+    // Contador nulo (linha antiga) vira 0: NULL + 1 continua NULL no banco e
+    // o limite nunca seria atingido.
+    await tx.pROMOCOES.updateMany({
+      where: { CD_PROMOCAO: cdPromocao, QT_USOS_ATUAL: null },
+      data: { QT_USOS_ATUAL: 0 },
+    });
+
+    const { count } = await tx.pROMOCOES.updateMany({
+      where: {
+        CD_PROMOCAO: cdPromocao,
+        SN_ATIVO: 1,
+        // Limite nulo = sem limite de uso.
+        ...(cupom.limiteUso !== null
+          ? { QT_USOS_ATUAL: { lt: cupom.limiteUso } }
+          : {}),
+      },
+      data: { QT_USOS_ATUAL: { increment: 1 } },
+    });
+
+    if (count === 0) {
+      throw new BadRequestException(
+        'Código promocional atingiu o limite de uso.',
+      );
+    }
+
+    return {
+      desconto: cupom.desconto,
+      freteGratis: cupom.freteGratis,
+      cdPromocao,
+    };
+  }
+
+  // Regras do cupom (ativo, validade, limite, pedido mínimo). Usada pelo
+  // preview do carrinho e pelo checkout; no checkout roda de novo dentro da
+  // transação (`cliente` = tx), junto com consumirCupom.
   private async validarCupom(
     codigo: string,
     subtotal: number,
+    cliente: any = this.prismaService,
   ): Promise<{
     promocao: { CD_PROMOCAO: number };
     desconto: number;
     freteGratis: boolean;
     tipo: string;
+    limiteUso: number | null;
   }> {
-    const promo = await this.prismaService.pROMOCOES.findUnique({
+    const promo = await cliente.pROMOCOES.findUnique({
       where: { DS_CODIGO: codigo },
     });
 
@@ -305,12 +466,13 @@ export class PedidosService {
         );
     }
 
-    desconto = Math.min(desconto, subtotal);
+    desconto = emCentavos(Math.min(Math.max(desconto, 0), subtotal));
     return {
       promocao: { CD_PROMOCAO: promo.CD_PROMOCAO },
       desconto,
       freteGratis,
       tipo: promo.TP_PROMOCAO,
+      limiteUso: promo.QT_LIMITE_USO ?? null,
     };
   }
 
@@ -328,11 +490,7 @@ export class PedidosService {
     return { desconto, freteGratis, tipo };
   }
 
-  async meusPedidos(
-    cd_usuario: number,
-    page = 1,
-    limit = 20,
-  ): Promise<any> {
+  async meusPedidos(cd_usuario: number, page = 1, limit = 20): Promise<any> {
     const skip = (page - 1) * limit;
 
     const [pedidos, total] = await this.prismaService.$transaction([
@@ -341,7 +499,7 @@ export class PedidosService {
         skip,
         take: limit,
         orderBy: { TS_CRIACAO: 'desc' },
-        include: { ITENS_PEDIDO: true },
+        select: { ...CAMPOS_PEDIDO, ITENS_PEDIDO: true },
       }),
       this.prismaService.pEDIDOS.count({ where: { CD_USUARIO: cd_usuario } }),
     ]);
@@ -360,7 +518,8 @@ export class PedidosService {
   async meuPedidoDetalhes(cd_usuario: number, cd_pedido: number): Promise<any> {
     const pedido = await this.prismaService.pEDIDOS.findUnique({
       where: { CD_PEDIDO: cd_pedido },
-      include: {
+      select: {
+        ...CAMPOS_PEDIDO,
         ITENS_PEDIDO: {
           include: {
             VARIACOES_PRODUTO: {
@@ -368,8 +527,13 @@ export class PedidosService {
                 CD_VARIACAO: true,
                 DS_TAMANHO: true,
                 CD_SKU: true,
+                ...SELECT_FOTO_DA_VARIACAO,
                 PRODUTOS: {
-                  select: { DS_SLUG: true, NM_PRODUTO: true },
+                  select: {
+                    DS_SLUG: true,
+                    NM_PRODUTO: true,
+                    ...SELECT_FOTO_DO_PRODUTO,
+                  },
                 },
               },
             },
@@ -386,6 +550,6 @@ export class PedidosService {
       throw new ForbiddenException('Esse pedido não pertence a você.');
     }
 
-    return pedido;
+    return { ...pedido, ITENS_PEDIDO: pedido.ITENS_PEDIDO.map(comFotoDoItem) };
   }
 }

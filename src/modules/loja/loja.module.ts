@@ -6,6 +6,7 @@ import { EnderecosController } from './controllers/enderecos.controller';
 import { FreteController } from './controllers/frete.controller';
 import { PagamentoController } from './controllers/pagamento.controller';
 import { PedidosController } from './controllers/pedidos.controller';
+import { PersonalizacaoController } from './controllers/personalizacao.controller';
 import { PerfilController } from './controllers/perfil.controller';
 import { EnderecosService } from './services/enderecos.service';
 import { PagamentoService } from './services/pagamento.service';
@@ -23,6 +24,7 @@ import { SuperFreteService } from './services/superfrete.service';
     PagamentoController,
     FreteController,
     CupomController,
+    PersonalizacaoController,
   ],
   providers: [
     EmailService,

@@ -11,7 +11,7 @@ export class AdminJwtGuard extends AuthGuard('admin-jwt') {
     return super.canActivate(context);
   }
 
-  handleRequest(err: any, user: any, info: any) {
+  handleRequest(err: any, user: any) {
     // Se o token for inválido, expirado ou não existir
     if (err || !user) {
       throw err || new UnauthorizedException('Acesso administrativo negado.');

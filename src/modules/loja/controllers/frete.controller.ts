@@ -1,9 +1,12 @@
-import { Controller, Get, Query, Res } from '@nestjs/common';
+import { Controller, Get, Logger, Query, Res } from '@nestjs/common';
+import { erroParaLog } from 'src/common/mascarar-log';
 import { Response } from 'express';
 import { SuperFreteService } from '../services/superfrete.service';
 
 @Controller('frete')
 export class FreteController {
+  private readonly logger = new Logger(FreteController.name);
+
   constructor(private readonly superFreteService: SuperFreteService) {}
 
   @Get('calcular')
@@ -25,7 +28,7 @@ export class FreteController {
       );
       return res.status(200).send(opcoes);
     } catch (err) {
-      console.log(err);
+      this.logger.error(`Erro ao calcular o frete: ${erroParaLog(err)}`);
       return res.status(409).send({ message: 'Erro ao calcular o frete.' });
     }
   }

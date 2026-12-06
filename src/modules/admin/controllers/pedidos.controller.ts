@@ -64,6 +64,15 @@ export class PedidosController {
     }
   }
 
+  @Post('pedidos/:id/reservar-envio')
+  async reservarEnvio(
+    @Res() res: Response,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<any> {
+    const result = await this.pedidosService.reservarEnvio(id);
+    return res.status(200).send(result);
+  }
+
   @Post('pedidos/:id/comprar-etiqueta')
   async comprarEtiqueta(
     @Res() res: Response,
