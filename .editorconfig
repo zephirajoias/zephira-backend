@@ -1,0 +1,14 @@
+# Sem end_of_line de propósito: quem cuida do fim de linha é o git
+# (CRLF no Windows, LF no repositório). Prettier e ESLint usam
+# endOfLine "auto" pelo mesmo motivo.
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 2
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.md]
+trim_trailing_whitespace = false

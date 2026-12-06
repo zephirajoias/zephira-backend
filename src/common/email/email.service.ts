@@ -33,7 +33,10 @@ export class EmailService {
     try {
       const pedido = await this.prismaService.pEDIDOS.findUnique({
         where: { CD_PEDIDO: cdPedido },
-        include: {
+        select: {
+          VL_FRETE: true,
+          VL_DESCONTO: true,
+          VL_TOTAL: true,
           USUARIO: { select: { NM_USUARIO: true, DS_EMAIL: true } },
           ITENS_PEDIDO: {
             select: { NM_PRODUTO_SNAPSHOT: true, QT_ITEM: true, VL_TOTAL_ITEM: true },

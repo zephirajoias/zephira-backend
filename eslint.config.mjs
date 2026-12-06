@@ -28,7 +28,11 @@ export default tseslint.config(
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-floating-promises': 'warn',
-      '@typescript-eslint/no-unsafe-argument': 'warn'
+      '@typescript-eslint/no-unsafe-argument': 'warn',
+      // No Windows o git entrega os arquivos com CRLF; sem isto o Prettier
+      // acusava "Delete ␍" em toda linha de todo arquivo (mais de 5 mil
+      // erros falsos). O fim de linha é assunto do git, não do lint.
+      'prettier/prettier': ['error', { endOfLine: 'auto' }],
     },
   },
 );

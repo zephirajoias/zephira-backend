@@ -1,6 +1,7 @@
 import { PartialType } from '@nestjs/mapped-types';
 import { Type } from 'class-transformer';
 import {
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -15,6 +16,10 @@ import { CreateVariacaoDto } from './create-produto.dto';
 // qualquer corpo. Descrição pode ir vazia, como sempre pôde; campo vazio ou
 // null é ignorado pelo serviço.
 export class UpdateProdutoDto {
+  @IsOptional()
+  @IsIn(['S', 'N'])
+  SN_PERSONALIZAVEL?: string;
+
   @IsOptional()
   @IsString()
   @IsNotEmpty()

@@ -94,4 +94,9 @@ export class CreateProdutoDto {
   @IsString()
   @IsIn(['S', 'N'])
   SN_PRINCIPAL: string;
+
+  // Colar com "Foto + Frase" (ver common/personalizacao.ts).
+  @IsOptional()
+  @IsIn(['S', 'N'])
+  SN_PERSONALIZAVEL?: string;
 }

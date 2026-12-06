@@ -105,7 +105,7 @@ WHERE
       const fileExt = file.originalname.split('.').pop();
       const fileName = `categorias/${dto.DS_SLUG}-${Date.now()}.${fileExt}`;
 
-      const { data, error } = await supabaseAdmin.storage
+      const { error } = await supabaseAdmin.storage
         .from('imagens-produtos')
         .upload(fileName, file.buffer, {
           contentType: file.mimetype,

@@ -1,3 +1,7 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # Zephira — Backend (NestJS)
 
 Loja de joias. API única (NestJS) que atende dois frontends Next.js
@@ -11,6 +15,59 @@ Stack: NestJS 11, Prisma 6.12 (schema `Zephira` no Postgres), Supabase
 > arquitetura, uma instabilidade de infra ou uma convenção de dados for
 > descoberta, registrar aqui — não deixar o conhecimento morrer no
 > histórico da conversa.
+
+## Comandos
+
+- `npx nest start --watch` (`pnpm dev`) — servidor local com reload.
+- `npx tsc -p tsconfig.build.json --noEmit` — checar compilação sem
+  rodar nada; é o primeiro passo antes de considerar qualquer mudança
+  pronta (ver "Jeito de testar mudanças nesse repo" abaixo).
+- `npx jest` (`pnpm test`) — suíte de unidade (`**/*.spec.ts`, ao lado
+  do arquivo testado; tudo com mock, nada toca banco nem serviço real).
+  Tem que ficar verde: 17 suítes / 144 testes em 2026-11-14. Um arquivo só: `npx jest src/common/estoque-pedido.spec.ts`.
+  `npx jest --watch` / `npx jest --coverage` pros equivalentes.
+- `npx jest --config ./test/jest-e2e.json` — testes e2e (`test/`).
+- `npx eslint "{src,test}/**/*.ts"` — lint **sem** `--fix`. O `pnpm lint`
+  roda com `--fix` e reformata arquivos: só usar de propósito. O lint
+  ainda não passa (ver "ESLint: o que sobra").
+- `npx prisma generate` — regenerar o client Prisma depois de mexer em
+  `prisma/schema.prisma` (já roda sozinho no `postinstall`/`build`).
+- `npx prisma db execute --file prisma/sql/<arquivo>.sql --schema prisma/schema.prisma`
+  — rodar uma migração SQL avulsa (ver "Migrações pendentes"; este
+  projeto não usa `prisma migrate`, as migrações são SQL à mão em
+  `prisma/sql/`).
+
+## Arquitetura
+
+- **Módulos por quem consome, não por entidade**: `admin` (CRUD completo
+  atrás de `AdminJwtGuard`), `loja` (endpoints do cliente logado +
+  alguns públicos como frete/cupom), `products` (catálogo público,
+  cacheado), `auth` (login/registro de cliente), `paginas` (páginas
+  institucionais editáveis), `telegram` (bot de cadastro). Ver "Onde as
+  coisas ficam" abaixo para o detalhe de cada um.
+- **`src/common`** reúne o que atravessa módulos: chaves JWT
+  (`chaves-jwt.ts`), filtro de erro global (`filtro-erros.ts`), geração
+  de slug (`slug.ts`), acerto de estoque por mudança de status de pedido
+  (`estoque-pedido.ts` — ver seção "Estoque do pedido"), e-mail
+  (`email/`), client Supabase (`supabase/`).
+- **Prisma como única via de acesso a dado**, schema `Zephira`. Não há
+  `prisma migrate` configurado — mudança de schema vira SQL manual em
+  `prisma/sql/<data>-<nome>.sql` (`ADD COLUMN IF NOT EXISTS`, nunca
+  destrutivo) + o `schema.prisma` atualizado a mão; ver "Migrações
+  pendentes" pra saber o que já rodou em produção.
+- **Dois sistemas de autenticação paralelos**: admin (`AdminJwtGuard`,
+  login duplo bcrypt→Supabase, ver seção própria) e cliente
+  (`UserJwtGuard`, `auth` module) — tokens RS256 assinados com chaves
+  diferentes de propósito (não dá pra usar um token de admin num
+  endpoint de loja ou vice-versa).
+- **Efeitos colaterais de pedido são centralizados**, não espalhados
+  pelos controllers: troca de estoque sempre por `acertarEstoqueDoPedido`,
+  cancelamento de pendente por `PedidosExpiradosService` (cron), e-mail
+  disparado só de dentro do fluxo de pedido/webhook — ver seções
+  "Estoque do pedido", "Pedido pendente", "E-mails pro cliente".
+- **Sem staging**: todo teste manual (criar produto, pedido, usuário,
+  upload) mexe no Postgres de produção — sempre limpar depois (ver
+  "Jeito de testar mudanças nesse repo").
 
 ## Onde as coisas ficam
 
@@ -79,8 +136,89 @@ tem que passar por `acertarEstoqueDoPedido` (`src/common/estoque-pedido.ts`)
 na mesma transação. O webhook ignora aviso de "recusado" ou "pendente"
 chegando atrasado para um pedido que já está pago.
 
+**O status tem que ser gravado com `updateMany ... where TP_STATUS = <o
+que foi lido>`** e `acertarEstoqueDoPedido` só roda se `count === 1`. É
+isso que impede dois avisos (ou dois cliques do admin) de devolver o
+estoque e o cupom em dobro. Webhook, `cancelarSePendente` e
+`admin atualizaStatus` fazem assim; o admin responde 409 se o pedido mudou
+no meio. Não trocar por `update` simples.
+
+**O uso do cupom anda junto com o estoque** (`acertarCupomDoPedido`, dentro
+de `acertarEstoqueDoPedido`): volta quando o pedido entra em CANCELADO
+(admin, webhook, expiração de 24h e o pendente anterior cancelado num
+checkout novo) e é contado de novo se o cancelado acabar pago. O
+decremento é `updateMany` com `QT_USOS_ATUAL > 0`, nunca fica negativo.
+Depende de `PEDIDOS.CD_PROMOCAO` (ver "PEDIDOS: toda consulta com select").
+
 Pedido abandonado (o cliente nunca paga, não chega webhook) é cancelado
 sozinho depois de 24h: ver "Pedido pendente".
+
+## Webhook do Mercado Pago
+
+`POST /pagamentos/webhook` → `PagamentoService.processarWebhook`. Regras
+(2026-11-14, cobertas por `pagamento.service.spec.ts`):
+
+- **Resposta**: 200 pra aviso que não é de pagamento, pagamento que o
+  Mercado Pago não conhece (400/404 na consulta, ex: teste do painel),
+  pedido inexistente, aviso repetido/já processado, divergência de valor e
+  estorno. **500** quando o processamento falha (banco ou API do Mercado
+  Pago fora): o Mercado Pago reenvia. Antes respondia 200 pra tudo e um
+  aviso perdido deixava pedido pago como PENDENTE até expirar.
+- **Status só anda pra frente**: pedido que já foi pago (PAGO, PROCESSANDO,
+  ENVIADO, ENTREGUE, DEVOLVIDO) não muda por aviso nenhum. "Pendente" nunca
+  muda nada (nem reabre cancelado). "Recusado" só cancela PENDENTE.
+  "Aprovado" marca PAGO a partir de PENDENTE ou CANCELADO.
+- **Valor**: aprovado só vira PAGO se `transaction_amount` (em BRL) cobre
+  `VL_TOTAL`. Senão loga `DIVERGÊNCIA` e o pedido fica como está.
+- **Estorno/chargeback** (`refunded`, `charged_back`, `in_mediation`): só
+  loga `ALERTA`. Não cancela, não devolve estoque nem cupom: a loja decide
+  no admin. Não existe canal de alerta além do log do container.
+- **Simultâneos**: se o `updateMany` condicional der `count 0`, relê o
+  pedido e decide de novo (até 3 vezes; depois lança, e o MP reenvia).
+- **Não confere a assinatura `x-signature`** do Mercado Pago. O que protege
+  é que o status vem sempre da consulta à API deles pelo id, nunca do corpo
+  do aviso.
+
+**A preferência cobra exatamente `VL_TOTAL`** (`itensDaPreferencia`): peças
++ linha "Frete", ou uma linha única com o total quando há desconto. Até
+2026-11-14 a preferência mandava só as peças: o frete não era cobrado e o
+desconto do cupom não era abatido. Com frete, o cliente pagava menos que o
+total e o webhook (corretamente) não marcava PAGO. **Não confirmado em
+produção** (sem acesso ao banco nesta correção): vale conferir no admin e
+no Mercado Pago se há pedidos com frete que ficaram PENDENTE/CANCELADO
+mesmo pagos.
+
+## PEDIDOS: toda consulta com select (migração do cupom)
+
+`PEDIDOS.CD_PROMOCAO` está no `schema.prisma`, mas a coluna só existe
+depois de `prisma/sql/2026-11-14-cupom-no-pedido.sql`. Mesmo problema de
+Configurações Gerais: sem `select`, o Prisma pede todas as colunas e
+**qualquer** consulta em PEDIDOS quebraria (checkout, Minha Conta, admin,
+webhook, e-mail). Por isso:
+
+- Toda leitura e toda escrita que devolve linha usa `select: CAMPOS_PEDIDO`
+  ou `{ ...CAMPOS_PEDIDO, <relações> }` (`src/common/campos-pedido.ts`),
+  que não inclui `CD_PROMOCAO`. `campos-pedido.spec.ts` varre `src/` e
+  falha se alguma chamada `pEDIDOS.find*/create/update/upsert/delete`
+  estiver sem `select`.
+- `CD_PROMOCAO` só é lido/gravado depois de `pedidoTemColunaCupom`, que
+  pergunta ao `information_schema` (e guarda a resposta; "não existe" é
+  reconferido a cada 1 min, então a API percebe a migração sem reiniciar).
+  Não usar try/catch pra isso: dentro de uma transação do Postgres, uma
+  consulta que falha derruba a transação inteira.
+- Sem a coluna: o pedido sai normalmente, o cupom é contado, só não é
+  devolvido no cancelamento (comportamento de antes).
+- Mesmo depois de a migração rodar, manter o `select`: é o que deixa a
+  próxima coluna nova entrar sem derrubar nada.
+
+## Foto do item no detalhe do pedido
+
+`GET /loja/pedidos/:id` (Minha Conta) e `GET admin/pedidos/:id` devolvem
+`DS_URL_FOTO` em cada item de `ITENS_PEDIDO` (`src/common/foto-item-pedido.ts`,
+2026-11-18): foto da própria variação, senão a capa do produto (foto geral,
+principal primeiro), senão `null`. A foto vem da variação **atual**, não de
+um snapshot: variação apagada = sem foto. A listagem de pedidos não traz foto
+(só o detalhe). E-mail do pedido ainda não mostra foto.
 
 ## Retirada na loja (sem frete)
 
@@ -110,7 +248,9 @@ preço de todas as opções de transportadora (não a retirada, que já é
 grátis) quando `subtotal >= VL_FRETE_GRATIS_MINIMO`. `PedidosService.checkout`
 chama `calcularFrete` com o `subtotal` calculado no servidor (não o do
 carrinho) — então o cliente não consegue forçar frete grátis mandando
-um `CD_SERVICO_FRETE` com subtotal inventado.
+um `CD_SERVICO_FRETE` com subtotal inventado. (Havia outro furo aqui,
+fechado em 2026-11-13: ver "Checkout: nenhum valor em dinheiro vem do
+cliente".)
 
 ## Brinde a partir de um valor (caixinha de joia)
 
@@ -141,6 +281,48 @@ ser real (abater de verdade o valor cobrado), vai exigir repensar o
 checkout pra saber o método de pagamento *antes* de gerar a preferência
 — não é o caso agora. Migração em
 `prisma/sql/2026-11-11-desconto-pix.sql`.
+
+## Checkout: nenhum valor em dinheiro vem do cliente
+
+Auditoria de 2026-11-13 achou que um checkout **sem** `CD_SERVICO_FRETE`
+passava com o `VL_FRETE` que o cliente mandasse (inclusive zero).
+Corrigido em `PedidosService.checkout`:
+
+- `CheckoutDto` não tem mais `VL_FRETE` (o `whitelist` do `ValidationPipe`
+  descarta se alguém mandar) e `CD_SERVICO_FRETE` é obrigatório: `0` =
+  retirada, qualquer outro = serviço da SuperFrete.
+- O frete sai de `freteDoServico`, que chama `calcularFrete(CEP do
+  endereço, subtotal do servidor)` e exige que o serviço escolhido esteja
+  entre as opções devolvidas. Frete grátis só existe quando o próprio
+  `calcularFrete` devolve preço zero.
+- SuperFrete fora do ar (`calcularFrete` devolve só a retirada): pedido de
+  entrega é recusado com 503 e mensagem pedindo pra tentar de novo ou
+  escolher retirada. Nunca passa com frete zero. A retirada continua
+  funcionando.
+- Preço de item, subtotal, desconto e total são sempre calculados no
+  servidor e arredondados em centavos. O único valor que o cliente manda é
+  o `VL_SUBTOTAL` do preview de cupom, que não grava nada.
+
+Ao mexer no checkout, rodar `npx jest src/modules/loja/services/pedidos.service.spec.ts`
+(cobre o ataque do frete e a corrida do cupom).
+
+## Logs: nunca senha, token ou corpo de requisição
+
+`admin.controller.ts` tinha `console.log(updatePasswordDto)` (senha atual
+e nova em texto puro no log do container) e `console.log` do admin
+recém-criado (com o hash). Removidos em 2026-11-13, junto com os
+`console.log(err)` soltos. Regras:
+
+- Nunca logar DTO, `req.body`, headers ou cookie. Pra logar um erro
+  desconhecido, usar `erroParaLog(err)` de `src/common/mascarar-log.ts`
+  (mascara campos tipo senha/token/authorization/cookie/cartão, Bearer,
+  JWT e a query string de URLs). O filtro global já usa, e loga só o
+  caminho da rota, sem a query.
+- `src/common/logs-sem-segredo.spec.ts` falha se a troca de senha, o
+  cadastro de admin, o login ou o filtro de erros deixarem senha/token
+  chegar em `console`, no `Logger` ou em stdout.
+- No admin (front), o interceptor de resposta do axios tira o corpo e o
+  `Authorization` do erro (ver `apps/CLAUDE.md`).
 
 ## Cache do catálogo público
 
@@ -276,8 +458,40 @@ campo no carrinho pra o cliente digitar o código (2026-11-13).
 
 `PedidosService.validarCupom` (privado) tem as regras de verdade (ativo,
 dentro da validade, dentro do limite de uso, pedido mínimo) e é chamado
-tanto pelo `checkout` (que também incrementa `QT_USOS_ATUAL` na mesma
-transação do pedido) quanto por `previewCupom` (público, não grava nada).
+pelo `previewCupom` (público, não grava nada) e pelo `checkout`.
+
+No checkout o uso do cupom é o **primeiro passo da transação do pedido**
+(`consumirCupom`): relê e reconfere o cupom com o `tx` e conta o uso com
+um `updateMany` condicional (`QT_USOS_ATUAL < QT_LIMITE_USO`; limite nulo
+= sem limite; contador nulo vira 0 antes). `count === 0` lança erro e a
+transação inteira é desfeita, sem pedido e sem baixa de estoque. Antes
+(até 2026-11-13) o limite era conferido fora da transação e duas compras
+simultâneas passavam com um cupom de uso único. Não trocar esse
+`updateMany` por ler-e-depois-gravar.
+
+O pedido guarda o cupom usado em `PEDIDOS.CD_PROMOCAO` e o uso volta
+quando o pedido é cancelado ou expira (ver "Estoque do pedido"). Quem
+desiste no Mercado Pago e finaliza de novo não gasta dois usos: o pendente
+anterior é cancelado antes e devolve o dele. Enquanto a migração
+`2026-11-14-cupom-no-pedido.sql` não rodar, vale o comportamento antigo (o
+uso não volta).
+
+**Total mínimo do pedido: R$ 1,00** (`VL_TOTAL_MINIMO_PEDIDO` em
+`pedidos.service.ts`). O desconto nunca passa do subtotal (total nunca
+negativo), e um pedido cujo total fique abaixo do mínimo (cupom de 100% ou
+valor fixo maior que a compra, com retirada) é **recusado** com mensagem
+clara, dentro da transação, sem gastar o cupom. Decisão: recusar em vez de
+reduzir o desconto por conta própria. Motivo: todo pedido passa pelo
+Mercado Pago, que não cria cobrança de R$ 0; o pedido ficaria PENDENTE
+sem link de pagamento, segurando a peça até expirar. O piso real do
+Mercado Pago varia por meio de pagamento e não foi confirmado; R$ 1,00 é
+um valor conservador. Cupom de 100% com entrega passa (o cliente paga o
+frete). Pedido 100% grátis precisaria de um fluxo próprio, sem Mercado Pago.
+
+**Produto inativo não é vendido**: o checkout confere `PRODUTOS.SN_ATIVO =
+'S'` na leitura e de novo no `updateMany` do estoque (existência, ativo e
+estoque no mesmo UPDATE, dentro da transação).
+
 `POST /loja/cupons/validar` (sem guard, mesmo padrão de `/frete/calcular`
 — o carrinho confere o cupom antes de pedir login) devolve só
 `{ desconto, freteGratis, tipo }` pro carrinho mostrar o valor antes de
@@ -401,6 +615,19 @@ vírgula). Sem token ou segredo, o bot fica desligado.
 
 ## Deploy (VPS da loja)
 
+> **Atualização 2026-11-23: a VPS descrita abaixo quebrou (Cloudflare 523).**
+> A Zephira passou a rodar na VPS pessoal do Gustavo, que divide o servidor
+> com outros projetos (duzia, g-hub, n8n etc., não mexer neles). Lá: código
+> em `/opt/zephira/back-end` e `/opt/zephira/front-end` (cópia do working
+> tree, **não é clone git**), containers nas portas `127.0.0.1:3040`
+> (API), `3041` (loja) e `3042` (admin) porque `3000`/`3001` são do g-hub,
+> sites nginx `zephira-api|loja|admin`, `.env` só no servidor (chaves JWT
+> novas, geradas lá; `DATABASE_URL` pelo session pooler; o admin recebe
+> `JWT_PUBLIC_KEY` por `environment` no compose do servidor). O resto desta
+> seção vale como referência, mas o deploy automático (`git pull` +
+> secrets `VPS_*`) ainda aponta pra VPS antiga e **não funciona** na nova
+> até ser refeito. HTTPS na nova: certbot, depois de apontar o DNS.
+
 A VPS é da própria loja (Ubuntu 24.04, Docker + nginx + certbot). Ela
 **também roda a stack de automação da loja** (n8n, Evolution API e um
 Postgres, em `/root/automacao`, sites `n8n` e `evolution` no nginx). Não
@@ -517,6 +744,10 @@ leitura.
   (ver seção "Desconto no Pix (visual)"). Sem ela, salvar Configurações
   Gerais cai no fallback de `CAMPOS_ESTAVEIS` (perde só esse campo) e a
   loja simplesmente não mostra a linha de desconto no Pix.
+- `prisma/sql/2026-11-14-cupom-no-pedido.sql` — `PEDIDOS.CD_PROMOCAO`
+  (ver "PEDIDOS: toda consulta com select"). Sem ela, tudo funciona como
+  antes; só a devolução do uso do cupom no cancelamento fica desligada.
+  Pode rodar antes ou depois do deploy do código.
 
 Nenhuma migração mexe em dado existente (só `ADD COLUMN IF NOT
 EXISTS`/`CREATE TABLE IF NOT EXISTS`), então o site não quebra por
@@ -557,3 +788,63 @@ porta 5432 do Supabase (ver "Infra — instabilidades conhecidas").
   do banner da home, que forçava altura fixa em px e cortava a imagem
   nas laterais no celular — agora a caixa segue a proporção real da
   foto (ver `apps/CLAUDE.md`).
+- **2026-11-13** — Correção dos 3 bloqueios da auditoria de prontidão:
+  frete forjado no checkout, corrida no limite de uso do cupom e senha em
+  texto puro no log (ver "Checkout: nenhum valor em dinheiro vem do
+  cliente", "Cupom de desconto no carrinho" e "Logs"). As 4 suítes de
+  teste quebradas voltaram a rodar (as duas do admin foram pra junto dos
+  arquivos em `controllers/` e `services/`). `POST /auth/login` passou a
+  usar `throw err` como o resto da API.
+- **2026-11-14** — Segunda leva da auditoria: webhook do Mercado Pago
+  responde 500 em falha e não rebaixa pedido pago; preferência passa a
+  cobrar o `VL_TOTAL` (frete e desconto incluídos); uso do cupom volta no
+  cancelamento (`PEDIDOS.CD_PROMOCAO`, migração pendente); produto inativo
+  não é vendido; total mínimo de R$ 1,00; `admin atualizaStatus` com
+  gravação condicional (409 em conflito); ESLint sem os falsos erros de
+  fim de linha (ver seções próprias).
+
+## ESLint: o que sobra
+
+Fim de linha resolvido por configuração em 2026-11-14 (`endOfLine: 'auto'`
+no `.prettierrc` e na regra `prettier/prettier` do `eslint.config.mjs`,
+mais `.editorconfig`): o back-end caiu de ~6.000 pra 775 erros e 120
+avisos, sem reformatar arquivo nenhum. O que sobra é real e está assim
+(`npx eslint "{src,test}/**/*.ts"`), 354 em `*.spec.ts` e 421 fora:
+
+- `no-unsafe-member-access` 259, `no-unsafe-assignment` 188,
+  `no-unsafe-call` 41, `no-unsafe-return` 38 (+120 avisos de
+  `no-unsafe-argument`): uso de `any` (`req`, retorno do Prisma tipado
+  como `any`, mocks nos testes). Tipar de verdade, aos poucos.
+- `prettier/prettier` 118: formatação de verdade (linha longa etc.) em
+  arquivos antigos, principalmente `telegram/`, `email.service.ts` e
+  `produtos.service.ts`. `--fix` resolve, mas reformata; fazer num commit
+  só de formatação.
+- `no-useless-catch` 80: `try { ... } catch (err) { throw err; }` nos
+  controllers. Mecânico, mas são 80 lugares: commit próprio.
+- `require-await` 48 (41 em mocks de teste), `unbound-method` 2,
+  `no-require-imports` 1 (`heic-convert` carregado sob demanda, de
+  propósito).
+
+Não usar `eslint-disable` em massa pra zerar isso.
+
+## Colar personalizável (2026-12-03)
+
+Pedido da Thaís. O produto é marcado no admin ("Colar personalizável",
+`PRODUTOS.DS_METADADOS.personalizavel`). Única personalização: "Foto +
+Frase", sem preço próprio (vale o preço do produto). Corrente: Feminina
+45 cm ou Masculina 60 cm. A cliente envia foto e frase pelo site ou depois
+pelo WhatsApp. Regras em `src/common/personalizacao.ts` (o front repete as
+chaves das correntes em `e-commerce/src/lib/personalizacao.ts`); o checkout
+exige a escolha em produto marcado e grava em
+`ITENS_PEDIDO.DS_PERSONALIZACAO`. A mesma variação pode vir em duas linhas
+do pedido (fotos diferentes). O produto continua precisando de ao menos uma
+variação, que controla o estoque.
+
+Foto: `POST /loja/personalizacao/foto` (sem login, 10/min), reprocessada e
+guardada no bucket **privado** `personalizacoes` (criado no primeiro envio).
+O admin vê por link assinado de 1h no detalhe do pedido. Fotos de carrinho
+abandonado ficam no bucket (não há limpeza).
+
+`prisma/sql/2026-12-03-personalizacao.sql` rodou em produção e o recurso foi
+publicado em 2026-12-04. Em um banco novo, a migração tem que rodar antes do
+código: as consultas de `ITENS_PEDIDO` pedem a coluna.

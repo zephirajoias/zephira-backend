@@ -72,6 +72,8 @@ model ITENS_PEDIDO {
   QT_ITEM             Int
   VL_UNITARIO         Decimal            @db.Decimal(12, 2)
   VL_TOTAL_ITEM       Decimal            @db.Decimal(12, 2)
+  // Colar personalizável (ver src/common/personalizacao.ts).
+  DS_PERSONALIZACAO   Json?
   TS_CRIACAO          DateTime?          @default(now()) @db.Timestamptz(6)
   PEDIDOS             PEDIDOS            @relation(fields: [CD_PEDIDO], references: [CD_PEDIDO], onDelete: Cascade, map: "fk_cd_pedido")
   VARIACOES_PRODUTO   VARIACOES_PRODUTO? @relation(fields: [CD_VARIACAO], references: [CD_VARIACAO], map: "fk_cd_variacao")
@@ -92,6 +94,13 @@ model PEDIDOS {
   TP_METODO_PAGAMENTO  String?        @db.VarChar(50)
   CD_RASTREIO          String?        @db.VarChar(100)
   DS_SNAPSHOT_ENDERECO Json
+  // Cupom usado no pedido (PROMOCOES.CD_PROMOCAO), pra devolver o uso no
+  // cancelamento. Migração prisma/sql/2026-11-14-cupom-no-pedido.sql.
+  // ATENÇÃO: enquanto a migração não rodar, a coluna não existe. Toda
+  // consulta em PEDIDOS usa `select: CAMPOS_PEDIDO` (src/common/campos-pedido.ts),
+  // que NÃO inclui este campo; ele só é lido/gravado depois de
+  // `pedidoTemColunaCupom` confirmar que a coluna existe.
+  CD_PROMOCAO          Int?
   TS_CRIACAO           DateTime?      @default(now()) @db.Timestamptz(6)
   TS_ATUALIZACAO       DateTime?      @default(now()) @db.Timestamptz(6)
   ITENS_PEDIDO         ITENS_PEDIDO[]
