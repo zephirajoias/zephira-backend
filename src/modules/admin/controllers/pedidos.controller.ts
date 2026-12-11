@@ -68,8 +68,12 @@ export class PedidosController {
   async reservarEnvio(
     @Res() res: Response,
     @Param('id', ParseIntPipe) id: number,
+    @Body('nome') nome?: string,
   ): Promise<any> {
-    const result = await this.pedidosService.reservarEnvio(id);
+    const result = await this.pedidosService.reservarEnvio(
+      id,
+      typeof nome === 'string' ? nome.slice(0, 120) : undefined,
+    );
     return res.status(200).send(result);
   }
 

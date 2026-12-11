@@ -810,6 +810,7 @@ ORDER BY
     p."VL_PRECO",
     p."VL_PRECO_PROMOCIONAL",
     CASE WHEN p."DS_METADADOS"->>'personalizavel' = 'true' THEN 'S' ELSE 'N' END AS "SN_PERSONALIZAVEL",
+    COALESCE(p."DS_METADADOS"->>'tipoPersonalizacao', 'COLAR') AS "TP_PERSONALIZACAO",
     COALESCE(vp."QT_ESTOQUE", 0) AS "QT_ESTOQUE",
     CASE
         WHEN COALESCE(vp."QT_ESTOQUE", 0) <= 0 THEN 'Esgotado'

@@ -99,4 +99,9 @@ export class CreateProdutoDto {
   @IsOptional()
   @IsIn(['S', 'N'])
   SN_PERSONALIZAVEL?: string;
+
+  // 'COLAR' (corrente 45/60 cm) ou 'PULSEIRA' (Feminino/Masculino).
+  @IsOptional()
+  @IsIn(['COLAR', 'PULSEIRA'])
+  TP_PERSONALIZACAO?: string;
 }

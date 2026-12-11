@@ -282,6 +282,16 @@ checkout pra saber o método de pagamento *antes* de gerar a preferência
 — não é o caso agora. Migração em
 `prisma/sql/2026-11-11-desconto-pix.sql`.
 
+Desde 2026-12-10 a página do produto mostra o bloco `PrecosPagamento`
+(`e-commerce/src/components/PrecosPagamento.tsx`): Pix em destaque, "No
+crédito: até Nx de R$ sem juros" (usa `NR_PARCELAS_SEM_JUROS`) e "No débito:
+à vista". O card de listagem destaca só o Pix. Sem juros inventados: o que
+não está em Configurações Gerais não aparece. **Antes de a loja preencher o
+percentual do Pix, o desconto precisa ser real no checkout** (hoje o Mercado
+Pago cobra o valor cheio), senão a loja anuncia um preço que não cobra.
+Em produção a coluna `VL_DESCONTO_PIX_PERCENTUAL` ainda não existe (migração
+pendente), então a linha do Pix não aparece.
+
 ## Checkout: nenhum valor em dinheiro vem do cliente
 
 Auditoria de 2026-11-13 achou que um checkout **sem** `CD_SERVICO_FRETE`
@@ -844,6 +854,12 @@ Foto: `POST /loja/personalizacao/foto` (sem login, 10/min), reprocessada e
 guardada no bucket **privado** `personalizacoes` (criado no primeiro envio).
 O admin vê por link assinado de 1h no detalhe do pedido. Fotos de carrinho
 abandonado ficam no bucket (não há limpeza).
+
+**Pulseira personalizável (2026-12-10):** o produto personalizável tem um tipo
+em `DS_METADADOS.tipoPersonalizacao` (`COLAR`, o padrão, ou `PULSEIRA`),
+escolhido no admin (`TP_PERSONALIZACAO`). Pulseira oferece só "Feminino" e
+"Masculino" (sem medida), colar continua com Feminina 45 cm / Masculina
+60 cm. O servidor recusa opção de outro tipo (`OPCOES_POR_TIPO`).
 
 `prisma/sql/2026-12-03-personalizacao.sql` rodou em produção e o recurso foi
 publicado em 2026-12-04. Em um banco novo, a migração tem que rodar antes do

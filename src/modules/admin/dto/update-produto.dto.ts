@@ -21,6 +21,10 @@ export class UpdateProdutoDto {
   SN_PERSONALIZAVEL?: string;
 
   @IsOptional()
+  @IsIn(['COLAR', 'PULSEIRA'])
+  TP_PERSONALIZACAO?: string;
+
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(255)

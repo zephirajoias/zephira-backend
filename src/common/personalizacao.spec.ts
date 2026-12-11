@@ -45,3 +45,28 @@ describe('personalizacaoDoItem', () => {
     ).toMatchObject({ FRASE: 'oi', FOTO });
   });
 });
+
+describe('pulseira personalizável', () => {
+  const pulseira = {
+    NM_PRODUTO: 'Pulseira',
+    DS_METADADOS: { personalizavel: true, tipoPersonalizacao: 'PULSEIRA' },
+  };
+
+  it('aceita Feminino e Masculino', () => {
+    expect(
+      personalizacaoDoItem(pulseira, { CORRENTE: 'FEMININO', ENVIO: 'WHATSAPP' }),
+    ).toEqual({ TIPO: 'FOTO_FRASE', CORRENTE: 'Feminino', ENVIO: 'WHATSAPP' });
+  });
+
+  it('recusa a corrente de colar numa pulseira, e o contrário', () => {
+    expect(() =>
+      personalizacaoDoItem(pulseira, {
+        CORRENTE: 'FEMININA_45',
+        ENVIO: 'WHATSAPP',
+      }),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      personalizacaoDoItem(colar, { CORRENTE: 'MASCULINO', ENVIO: 'WHATSAPP' }),
+    ).toThrow(BadRequestException);
+  });
+});

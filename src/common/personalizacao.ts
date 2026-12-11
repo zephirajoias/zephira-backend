@@ -10,7 +10,31 @@ import { BadRequestException } from '@nestjs/common';
 export const CORRENTES = {
   FEMININA_45: 'Feminina — 45 cm',
   MASCULINA_60: 'Masculina — 60 cm',
+  // Pulseira: só o modelo, sem medida de corrente (pedido da Thaís).
+  FEMININO: 'Feminino',
+  MASCULINO: 'Masculino',
 } as const;
+
+export type TipoPersonalizacao = 'COLAR' | 'PULSEIRA';
+export const TIPOS_PERSONALIZACAO: TipoPersonalizacao[] = ['COLAR', 'PULSEIRA'];
+
+// Quais opções cada tipo de produto aceita.
+export const OPCOES_POR_TIPO: Record<
+  TipoPersonalizacao,
+  (keyof typeof CORRENTES)[]
+> = {
+  COLAR: ['FEMININA_45', 'MASCULINA_60'],
+  PULSEIRA: ['FEMININO', 'MASCULINO'],
+};
+
+/** Guardado em `DS_METADADOS.tipoPersonalizacao`; sem ele vale COLAR. */
+export function tipoDaPersonalizacao(metadados: unknown): TipoPersonalizacao {
+  const tipo =
+    typeof metadados === 'object' && metadados !== null
+      ? (metadados as Record<string, unknown>).tipoPersonalizacao
+      : undefined;
+  return tipo === 'PULSEIRA' ? 'PULSEIRA' : 'COLAR';
+}
 
 export const ENVIOS = ['SITE', 'WHATSAPP'] as const;
 
@@ -55,9 +79,10 @@ export function personalizacaoDoItem(
   if (!ehPersonalizavel(produto.DS_METADADOS)) return undefined;
 
   const nome = produto.NM_PRODUTO;
-  if (!escolha || !(escolha.CORRENTE in CORRENTES)) {
+  const tipo = tipoDaPersonalizacao(produto.DS_METADADOS);
+  if (!escolha || !OPCOES_POR_TIPO[tipo].includes(escolha.CORRENTE)) {
     throw new BadRequestException(
-      `Escolha a personalização e a corrente de "${nome}". Remova o item do carrinho e adicione de novo.`,
+      `Escolha a personalização de "${nome}". Remova o item do carrinho e adicione de novo.`,
     );
   }
 

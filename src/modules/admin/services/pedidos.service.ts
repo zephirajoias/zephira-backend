@@ -1,5 +1,5 @@
 import {
-  BadGatewayException,
+  UnprocessableEntityException,
   BadRequestException,
   ConflictException,
   Injectable,
@@ -182,7 +182,11 @@ export class PedidosService {
    * botão de etiqueta. O serviço (PAC, SEDEX...) não é guardado no pedido:
    * sem `servico`, escolhe o do preço mais próximo do frete cobrado.
    */
-  async reservarEnvio(cd_pedido: number, servico?: number): Promise<any> {
+  async reservarEnvio(
+    cd_pedido: number,
+    nomeCompleto?: string,
+    servico?: number,
+  ): Promise<any> {
     const pedido = await this.prismaService.pEDIDOS.findUnique({
       where: { CD_PEDIDO: Number(cd_pedido) },
       select: {
@@ -211,6 +215,15 @@ export class PedidosService {
     }
     if (pedido.CD_RASTREIO) {
       throw new BadRequestException('Esse pedido já tem o envio reservado.');
+    }
+
+    // A SuperFrete recusa destinatário com um nome só ("Karen"). O admin pode
+    // informar o nome completo na hora de reservar.
+    const nome = (nomeCompleto?.trim() || pedido.USUARIO.NM_USUARIO || '').trim();
+    if (nome.split(/\s+/).length < 2) {
+      throw new BadRequestException(
+        `A SuperFrete exige nome e sobrenome do destinatário. Recebi: "${nome}".`,
+      );
     }
 
     let idServico = servico;
@@ -250,7 +263,7 @@ export class PedidosService {
       envio = await this.superFreteService.reservarEnvio(
         idServico,
         {
-          nome: pedido.USUARIO.NM_USUARIO,
+          nome,
           cep: end.NR_CEP,
           endereco: end.NM_LOGRADOURO,
           numero: end.NR_NUMERO,
@@ -267,7 +280,7 @@ export class PedidosService {
         Number(pedido.VL_TOTAL),
       );
     } catch (err) {
-      throw new BadGatewayException(
+      throw new UnprocessableEntityException(
         `A SuperFrete recusou a reserva: ${String((err as Error)?.message ?? err).slice(0, 300)}`,
       );
     }

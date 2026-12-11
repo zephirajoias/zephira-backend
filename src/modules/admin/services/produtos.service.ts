@@ -132,7 +132,11 @@ export class ProdutosService {
             DS_DESCRICAO: dto.DS_DESCRICAO,
             VL_PRECO: precoFormatado,
             SN_ATIVO: 'S',
-            DS_METADADOS: { personalizavel: dto.SN_PERSONALIZAVEL === 'S' },
+            DS_METADADOS: {
+              personalizavel: dto.SN_PERSONALIZAVEL === 'S',
+              tipoPersonalizacao:
+                dto.TP_PERSONALIZACAO === 'PULSEIRA' ? 'PULSEIRA' : 'COLAR',
+            },
             TS_CRIACAO: new Date(),
 
             PRODUTOS_CATEGORIA: {
@@ -344,14 +348,22 @@ export class ProdutosService {
     return await this.prismaService.$transaction(async (tx: any) => {
       // Mantém o que mais houver em DS_METADADOS.
       let metadados: Record<string, unknown> | undefined;
-      if (dto.SN_PERSONALIZAVEL !== undefined) {
+      if (
+        dto.SN_PERSONALIZAVEL !== undefined ||
+        dto.TP_PERSONALIZACAO !== undefined
+      ) {
         const atual = await tx.pRODUTOS.findUnique({
           where: { CD_PRODUTO: idProduto },
           select: { DS_METADADOS: true },
         });
         metadados = {
           ...(atual?.DS_METADADOS ?? {}),
-          personalizavel: dto.SN_PERSONALIZAVEL === 'S',
+          ...(dto.SN_PERSONALIZAVEL !== undefined
+            ? { personalizavel: dto.SN_PERSONALIZAVEL === 'S' }
+            : {}),
+          ...(dto.TP_PERSONALIZACAO !== undefined
+            ? { tipoPersonalizacao: dto.TP_PERSONALIZACAO }
+            : {}),
         };
       }
 

@@ -248,6 +248,15 @@ export class SuperFreteService {
     if (!this.isConfigured) return null;
 
     const { remetente, pacote } = await this.configuracaoEnvio();
+    // A SuperFrete exige que o seguro seja igual ao valor declarado das
+    // peças (soma dos itens), sem frete nem desconto: mandar o total do
+    // pedido é recusado com 400. `valorSegurado` fica só por compatibilidade.
+    void valorSegurado;
+    const valorDeclarado =
+      Math.round(
+        itens.reduce((soma, i) => soma + i.quantidade * i.valorUnitario, 0) *
+          100,
+      ) / 100;
 
     const data = await this.request<{ id: string; price: number }>(
       '/api/v0/cart',
@@ -272,7 +281,7 @@ export class SuperFreteService {
         options: {
           own_hand: false,
           receipt: false,
-          insurance_value: valorSegurado,
+          insurance_value: valorDeclarado,
         },
         volumes: [pacote],
       },
