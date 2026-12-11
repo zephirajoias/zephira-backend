@@ -17,6 +17,17 @@ interface ItemPreferencia {
   VL_TOTAL: unknown;
 }
 
+// Pedido com desconto do Pix só pode ser pago por Pix: o resto do checkout
+// do Mercado Pago (cartão, boleto, saldo) é escondido.
+const TIPOS_FORA_DO_PIX = [
+  'credit_card',
+  'debit_card',
+  'ticket',
+  'atm',
+  'account_money',
+  'prepaid_card',
+];
+
 /** O que o webhook fez com o aviso. Todos estes respondem 200 pro Mercado Pago. */
 export type ResultadoWebhook =
   | 'atualizado'
@@ -128,7 +139,10 @@ export class PagamentoService {
     this.client = new MercadoPagoConfig({ accessToken: accessToken! });
   }
 
-  async criarPreferencia(pedido: ItemPreferencia): Promise<{
+  async criarPreferencia(
+    pedido: ItemPreferencia,
+    opcoes: { somentePix?: boolean } = {},
+  ): Promise<{
     preferenceId: string;
     checkoutUrl: string | null;
   } | null> {
@@ -150,6 +164,13 @@ export class PagamentoService {
           failure: `${frontendUrl}/carrinho`,
         },
         auto_return: 'approved',
+        ...(opcoes.somentePix
+          ? {
+              payment_methods: {
+                excluded_payment_types: TIPOS_FORA_DO_PIX.map((id) => ({ id })),
+              },
+            }
+          : {}),
         notification_url: `${backendUrl}/pagamentos/webhook`,
       },
     });
@@ -239,6 +260,17 @@ export class PagamentoService {
       let novoStatus: STATUS_PEDIDO;
       if (MP_APROVADO.includes(statusMp)) {
         if (jaFoiPago) return 'ja-processado';
+
+        // Pedido que levou o desconto do Pix só vale se foi pago por Pix.
+        if (
+          pedido.TP_METODO_PAGAMENTO === 'PIX' &&
+          dadosPagamento.payment_method_id !== 'pix'
+        ) {
+          this.logger.error(
+            `DIVERGÊNCIA: pedido #${cdPedido} tem desconto de Pix, mas o payment ${paymentId} foi pago por ${dadosPagamento.payment_method_id ?? 'outro meio'}. NÃO marcado como pago; conferir no Mercado Pago.`,
+          );
+          return 'divergencia';
+        }
 
         // Só aceita "aprovado" se o valor pago, em reais, cobre o total do
         // pedido. Pagamento menor não vira PAGO.

@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { Preference } from 'mercadopago';
 import { esquecerColunaCupom } from 'src/common/campos-pedido';
 import { PagamentoController } from '../controllers/pagamento.controller';
 import { itensDaPreferencia, PagamentoService } from './pagamento.service';
@@ -426,5 +427,87 @@ describe('itensDaPreferencia — o Mercado Pago cobra exatamente o total do pedi
 
     expect(itens.map((i) => i.title)).toEqual(['Brinco', 'Colar']);
     expect(somar(itens)).toBe(199.8);
+  });
+});
+
+describe('PagamentoService — desconto do Pix', () => {
+  beforeEach(() => {
+    process.env.MERCADO_PAGO_ACCESS_TOKEN = 'token-de-teste';
+    esquecerColunaCupom();
+    mockGet.mockReset();
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    jest.spyOn(Logger.prototype, 'log').mockImplementation();
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const pedidoPix = { TP_METODO_PAGAMENTO: 'PIX', VL_TOTAL: 110 };
+
+  it('pedido com desconto de Pix pago por Pix vira PAGO', async () => {
+    const { service, banco } = montar(pedidoPix);
+    mockGet.mockResolvedValue(
+      pagamento('approved', {
+        transaction_amount: 110,
+        payment_method_id: 'pix',
+        payment_type_id: 'bank_transfer',
+      }),
+    );
+
+    await expect(service.processarWebhook('1')).resolves.toBe('atualizado');
+    expect(banco.pedido.TP_STATUS).toBe('PAGO');
+  });
+
+  it('pedido com desconto de Pix pago no cartão NÃO vira PAGO', async () => {
+    const { service, banco } = montar(pedidoPix);
+    mockGet.mockResolvedValue(
+      pagamento('approved', {
+        transaction_amount: 110,
+        payment_method_id: 'visa',
+        payment_type_id: 'credit_card',
+      }),
+    );
+
+    await expect(service.processarWebhook('1')).resolves.toBe('divergencia');
+    expect(banco.pedido.TP_STATUS).toBe('PENDENTE');
+  });
+
+  it('pedido sem desconto de Pix continua aceitando cartão', async () => {
+    const { service, banco } = montar();
+    mockGet.mockResolvedValue(
+      pagamento('approved', { payment_method_id: 'visa' }),
+    );
+
+    await expect(service.processarWebhook('1')).resolves.toBe('atualizado');
+    expect(banco.pedido.TP_STATUS).toBe('PAGO');
+  });
+
+  it('a preferência de um pedido com desconto de Pix esconde tudo menos o Pix', async () => {
+    const criar = jest.fn(async () => ({ id: 'pref', init_point: 'http://mp' }));
+    (Preference as unknown as jest.Mock).mockImplementation(() => ({
+      create: criar,
+    }));
+    const { service } = montar();
+    const pedido = {
+      CD_PEDIDO: 7,
+      VL_TOTAL: 110,
+      VL_FRETE: 0,
+      ITENS_PEDIDO: [
+        { NM_PRODUTO_SNAPSHOT: 'Brinco', QT_ITEM: 1, VL_UNITARIO: 110 },
+      ],
+    };
+
+    await service.criarPreferencia(pedido, { somentePix: true });
+    await service.criarPreferencia(pedido);
+
+    const comPix = (criar.mock.calls[0] as any)[0].body;
+    const normal = (criar.mock.calls[1] as any)[0].body;
+    const excluidos = comPix.payment_methods.excluded_payment_types.map(
+      (t: { id: string }) => t.id,
+    );
+    expect(excluidos).toEqual(
+      expect.arrayContaining(['credit_card', 'debit_card', 'ticket', 'account_money']),
+    );
+    expect(excluidos).not.toContain('bank_transfer');
+    expect(normal.payment_methods).toBeUndefined();
   });
 });

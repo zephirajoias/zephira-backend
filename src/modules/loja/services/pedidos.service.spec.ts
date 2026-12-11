@@ -27,7 +27,9 @@ const PAC = {
   prazoDias: 7,
 };
 
-function montar(opcoes: { cupom?: Record<string, any> | null } = {}) {
+function montar(
+  opcoes: { cupom?: Record<string, any> | null; pix?: number | null } = {},
+) {
   const banco = {
     estoque: 5,
     // SN_ATIVO do produto ('S'/'N').
@@ -54,6 +56,11 @@ function montar(opcoes: { cupom?: Record<string, any> | null } = {}) {
 
   const prisma: any = {
     $queryRaw: jest.fn(async () => (banco.temColuna ? [{ existe: 1 }] : [])),
+    cONFIGURACOES_LOJA: {
+      findUnique: jest.fn(async () => ({
+        VL_DESCONTO_PIX_PERCENTUAL: opcoes.pix ?? null,
+      })),
+    },
     eNDERECO: {
       findUnique: jest.fn(async ({ where }: any) => {
         await cederVez();
@@ -273,7 +280,7 @@ function montar(opcoes: { cupom?: Record<string, any> | null } = {}) {
     email as any,
   );
 
-  return { service, banco, prisma, superFrete };
+  return { service, banco, prisma, superFrete, pagamento };
 }
 
 const pedidoDe = (cliente: number, extra: Record<string, any> = {}): any => ({
@@ -733,5 +740,92 @@ describe('PedidosService.checkout — cupom gravado no pedido e devolvido no can
     // Sem a coluna não há como saber qual cupom devolver: o uso fica gasto,
     // como era antes.
     expect(banco.cupom!.QT_USOS_ATUAL).toBe(2);
+  });
+});
+
+describe('PedidosService.checkout — desconto do Pix de verdade', () => {
+  it('Pix: o desconto sai das peças, o frete não, e o pagamento fica só no Pix', async () => {
+    const { service, banco, pagamento } = montar({ pix: 10 });
+
+    await service.checkout(1, pedidoDe(1, { TP_METODO_PAGAMENTO: 'PIX' }));
+
+    // 100 de peças - 10% = 90, mais 20 de frete.
+    expect(banco.pedidos[0].VL_DESCONTO).toBe(10);
+    expect(banco.pedidos[0].VL_TOTAL).toBe(110);
+    expect(banco.pedidos[0].TP_METODO_PAGAMENTO).toBe('PIX');
+    expect(pagamento.criarPreferencia).toHaveBeenCalledWith(
+      expect.anything(),
+      { somentePix: true },
+    );
+  });
+
+  it('cartão paga o preço cheio e não restringe o pagamento', async () => {
+    const { service, banco, pagamento } = montar({ pix: 10 });
+
+    await service.checkout(1, pedidoDe(1, { TP_METODO_PAGAMENTO: 'CARTAO' }));
+
+    expect(banco.pedidos[0].VL_DESCONTO).toBe(0);
+    expect(banco.pedidos[0].VL_TOTAL).toBe(120);
+    expect(pagamento.criarPreferencia).toHaveBeenCalledWith(
+      expect.anything(),
+      { somentePix: false },
+    );
+  });
+
+  it('sem escolher o método, nada de desconto', async () => {
+    const { service, banco } = montar({ pix: 10 });
+
+    await service.checkout(1, pedidoDe(1));
+
+    expect(banco.pedidos[0].VL_TOTAL).toBe(120);
+  });
+
+  it('o desconto vem da configuração da loja: sem percentual, pedir Pix não dá desconto', async () => {
+    const { service, banco, pagamento } = montar({ pix: null });
+
+    await service.checkout(1, pedidoDe(1, { TP_METODO_PAGAMENTO: 'PIX' }));
+
+    expect(banco.pedidos[0].VL_TOTAL).toBe(120);
+    expect(banco.pedidos[0].TP_METODO_PAGAMENTO).toBeUndefined();
+    expect(pagamento.criarPreferencia).toHaveBeenCalledWith(
+      expect.anything(),
+      { somentePix: false },
+    );
+  });
+
+  it('com cupom: o Pix desconta sobre o que sobrou depois do cupom', async () => {
+    const { service, banco } = montar({ pix: 10, cupom: { QT_LIMITE_USO: 3 } });
+
+    await service.checkout(
+      1,
+      pedidoDe(1, {
+        TP_METODO_PAGAMENTO: 'PIX',
+        DS_CODIGO_PROMOCIONAL: 'UNICO',
+      }),
+    );
+
+    // cupom 10 -> 90; Pix 10% de 90 = 9; desconto 19; total 81 + 20 de frete.
+    expect(banco.pedidos[0].VL_DESCONTO).toBe(19);
+    expect(banco.pedidos[0].VL_TOTAL).toBe(101);
+  });
+
+  it('retirada com Pix: sem frete, só as peças com desconto', async () => {
+    const { service, banco } = montar({ pix: 10 });
+
+    await service.checkout(
+      1,
+      pedidoDe(1, { TP_METODO_PAGAMENTO: 'PIX', CD_SERVICO_FRETE: 0 }),
+    );
+
+    expect(banco.pedidos[0].VL_TOTAL).toBe(90);
+  });
+
+  it('o DTO só aceita PIX ou CARTAO', async () => {
+    const dto = plainToInstance(CheckoutDto, {
+      ...pedidoDe(1),
+      TP_METODO_PAGAMENTO: 'BOLETO',
+    });
+    const erros = await validate(dto);
+    expect(erros.some((e) => e.property === 'TP_METODO_PAGAMENTO')).toBe(true);
   });
 });

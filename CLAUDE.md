@@ -264,7 +264,7 @@ mexe em preço nem em pedido, então não precisa de cálculo no servidor
 como o frete grátis. Vazio/0 desliga o aviso. Migração em
 `prisma/sql/2026-11-05-brinde-minimo.sql`.
 
-## Desconto no Pix (visual)
+## Desconto no Pix (vale de verdade desde 2026-12-11)
 
 Pedido do Gustavo em 2026-11-11: mostrar, junto do preço do produto (card
 de listagem e página do produto), quanto ficaria no Pix — só pro cliente
@@ -281,6 +281,21 @@ ser real (abater de verdade o valor cobrado), vai exigir repensar o
 checkout pra saber o método de pagamento *antes* de gerar a preferência
 — não é o caso agora. Migração em
 `prisma/sql/2026-11-11-desconto-pix.sql`.
+
+**Desde 2026-12-11 o desconto é real.** O carrinho pergunta "Pix" ou
+"Cartão" quando há percentual configurado e manda `TP_METODO_PAGAMENTO`
+(`PIX`/`CARTAO`) no checkout. `PedidosService.checkout` calcula o desconto no
+servidor (`VL_DESCONTO_PIX_PERCENTUAL` de `CONFIGURACOES_LOJA`, lido por
+`percentualPix`), sobre as peças depois do cupom, nunca sobre o frete, e soma
+em `VL_DESCONTO` (sem coluna nova: `VL_TOTAL = subtotal - VL_DESCONTO + frete`
+continua valendo, e o webhook confere o valor certo). Pedido com desconto
+fica com `TP_METODO_PAGAMENTO = 'PIX'` e a preferência sai com
+`excluded_payment_types` (tudo menos `bank_transfer`); o webhook recusa
+(`divergencia`) aprovado de pedido `PIX` cujo `payment_method_id` não seja
+`pix`. Sem percentual configurado, ou sem escolher o método, nada muda (preço
+cheio, todos os meios). Depois do pagamento o webhook sobrescreve
+`TP_METODO_PAGAMENTO` com o `payment_type_id` do Mercado Pago. O texto antigo
+abaixo ("só informativo") vale só até essa data.
 
 Desde 2026-12-10 a página do produto mostra o bloco `PrecosPagamento`
 (`e-commerce/src/components/PrecosPagamento.tsx`): Pix em destaque, "No

@@ -170,6 +170,14 @@ export class PedidosService {
       ? 0
       : await this.freteDoServico(cdServicoFrete, endereco.NR_CEP, subtotal);
 
+    // Desconto do Pix: só vale quando o cliente escolhe pagar por Pix. O
+    // percentual vem de Configurações Gerais, a conta é feita aqui, e o
+    // desconto incide sobre as peças (depois do cupom), nunca sobre o frete.
+    const pixPercentual =
+      dto.TP_METODO_PAGAMENTO === 'PIX' ? await this.percentualPix() : 0;
+    const descontoDoPix = (base: number) =>
+      pixPercentual > 0 ? emCentavos((base * pixPercentual) / 100) : 0;
+
     // Confere o cupom cedo só pra recusar antes de abrir a transação. O que
     // vale é a conferência de dentro da transação, junto com o uso do cupom.
     let gravaCupomNoPedido = false;
@@ -180,7 +188,10 @@ export class PedidosService {
       );
       conferirTotalDoPedido(
         emCentavos(
-          subtotal - previa.desconto + (previa.freteGratis ? 0 : freteBase),
+          subtotal -
+            previa.desconto -
+            descontoDoPix(subtotal - previa.desconto) +
+            (previa.freteGratis ? 0 : freteBase),
         ),
       );
       // Conferido fora da transação: lá dentro, uma consulta que falha
@@ -188,7 +199,9 @@ export class PedidosService {
       // sai igual, só sem guardar qual cupom usou.
       gravaCupomNoPedido = await pedidoTemColunaCupom(this.prismaService);
     } else {
-      conferirTotalDoPedido(emCentavos(subtotal + freteBase));
+      conferirTotalDoPedido(
+        emCentavos(subtotal - descontoDoPix(subtotal) + freteBase),
+      );
     }
 
     const pedido = await this.prismaService.$transaction(async (tx: any) => {
@@ -208,6 +221,11 @@ export class PedidosService {
         cdPromocao = cupom.cdPromocao;
         if (cupom.freteGratis) frete = 0;
       }
+
+      // O desconto do Pix entra em VL_DESCONTO junto com o do cupom, então
+      // VL_TOTAL = subtotal - VL_DESCONTO + frete continua valendo e o webhook
+      // do Mercado Pago confere o valor certo.
+      desconto = emCentavos(desconto + descontoDoPix(subtotal - desconto));
 
       // Lança (e desfaz o uso do cupom) se o total ficar negativo, zerado
       // ou abaixo do mínimo: ver VL_TOTAL_MINIMO_PEDIDO.
@@ -247,7 +265,14 @@ export class PedidosService {
           VL_FRETE: frete,
           VL_TOTAL: total,
           TP_STATUS: 'PENDENTE',
-          TP_METODO_PAGAMENTO: dto.TP_METODO_PAGAMENTO,
+          // 'PIX' só quando o desconto foi aplicado: o webhook usa isso pra
+          // recusar pagamento por outro meio num pedido com desconto de Pix.
+          TP_METODO_PAGAMENTO:
+            pixPercentual > 0
+              ? 'PIX'
+              : dto.TP_METODO_PAGAMENTO === 'PIX'
+                ? undefined
+                : dto.TP_METODO_PAGAMENTO,
           DS_SNAPSHOT_ENDERECO: {
             NR_CEP: endereco.NR_CEP,
             NM_LOGRADOURO: endereco.NM_LOGRADOURO,
@@ -274,7 +299,10 @@ export class PedidosService {
 
     let checkoutUrl: string | null = null;
     try {
-      const preferencia = await this.pagamentoService.criarPreferencia(pedido);
+      const preferencia = await this.pagamentoService.criarPreferencia(
+        pedido,
+        { somentePix: pixPercentual > 0 },
+      );
       checkoutUrl = preferencia?.checkoutUrl ?? null;
     } catch (err) {
       this.logger.error(
@@ -323,6 +351,16 @@ export class PedidosService {
     void this.emailService.avisarPedido(pedido.CD_PEDIDO, 'recebido');
 
     return { ...pedido, checkoutUrl };
+  }
+
+  // % de desconto do Pix configurado na loja (0 = sem desconto).
+  private async percentualPix(): Promise<number> {
+    const config = await this.prismaService.cONFIGURACOES_LOJA.findUnique({
+      where: { CD_CONFIGURACAO: 1 },
+      select: { VL_DESCONTO_PIX_PERCENTUAL: true },
+    });
+    const pct = Number(config?.VL_DESCONTO_PIX_PERCENTUAL);
+    return Number.isFinite(pct) && pct > 0 && pct < 100 ? pct : 0;
   }
 
   // Preço do serviço de entrega escolhido, sempre recalculado aqui. O

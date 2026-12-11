@@ -64,8 +64,10 @@ export class CheckoutDto {
   @Type(() => CheckoutItemDto)
   itens: CheckoutItemDto[];
 
+  // 'PIX' = paga com o desconto do Pix (e só por Pix); 'CARTAO' = preço
+  // cheio. O desconto é calculado no servidor, nunca vem do cliente.
   @IsOptional()
-  @IsString()
+  @IsIn(['PIX', 'CARTAO'])
   TP_METODO_PAGAMENTO?: string;
 
   @IsOptional()
