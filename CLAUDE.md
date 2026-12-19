@@ -677,6 +677,11 @@ mexer nessa stack nem nas portas dela (5678, 8080).
   nginx (porta 80), apontar o DNS e rodar
   `certbot --nginx -d <dominio> --non-interactive --redirect`.
   A renovação é automática (`certbot.timer`).
+- **O domínio sem www redireciona (301) pro www no nginx** (`zephira-loja`,
+  2026-12-19). Antes a loja abria nos dois, e quem entrava sem www não
+  conseguia cadastrar, logar nem usar o carrinho: a API só libera CORS pro
+  `USER_FRONTEND_URL` (www) e o erro na tela era só "Não foi possível
+  concluir". Cópia do arquivo antigo em `/root/zephira-loja.nginx.bak-*` na VPS.
 - O `.env` da API e o do front **existem só na VPS**. As chaves JWT de
   produção foram geradas lá e não saem de lá.
 - O workflow `.github/workflows/deploy.yml` faz build + `docker build` em
