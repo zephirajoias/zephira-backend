@@ -304,6 +304,34 @@ model CONFIGURACOES_LOJA {
 // em 2026-09-26 (prisma/sql/2026-09-26-melhorias.sql); ninguém ainda lê ou
 // escreve essa tabela pelo código — a caixa do rodapé continua só visual
 // até alguém implementar a captura de verdade.
+// Vendas presenciais e histórico importado de planilha (migração
+// prisma/sql/2026-12-28-vendas-presenciais.sql). Tabela nova: nada mais depende dela.
+model VENDAS_PRESENCIAIS {
+  CD_VENDA            Int       @id @default(autoincrement())
+  DT_VENDA            DateTime? @db.Date
+  NM_CLIENTE          String?   @db.VarChar(120)
+  NM_PRODUTO          String    @db.VarChar(255)
+  DS_CODIGO           String?   @db.VarChar(60)
+  CD_VARIACAO         Int?
+  BL_BAIXOU_ESTOQUE   String    @default("N") @db.Char(1)
+  QT_ITEM             Int       @default(1)
+  VL_UNITARIO         Decimal?  @db.Decimal(12, 2)
+  VL_TOTAL            Decimal   @db.Decimal(12, 2)
+  NR_PARCELAS         Int       @default(1)
+  TP_PAGAMENTO        String?   @db.VarChar(20)
+  TP_SITUACAO         String    @default("RECEBIDO") @db.VarChar(12)
+  DS_OBSERVACAO       String?
+  TP_ORIGEM           String    @default("MANUAL") @db.VarChar(12)
+  DS_LOTE             String?   @db.VarChar(40)
+  DS_CHAVE_IMPORTACAO String?   @unique(map: "uq_vendas_presenciais_chave") @db.VarChar(64)
+  TS_CRIACAO          DateTime  @default(now()) @db.Timestamptz(6)
+  TS_ATUALIZACAO      DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([DT_VENDA], map: "idx_vendas_presenciais_data")
+  @@index([DS_LOTE], map: "idx_vendas_presenciais_lote")
+  @@schema("Zephira")
+}
+
 model NEWSLETTER {
   CD_INSCRICAO Int       @id @default(autoincrement())
   DS_EMAIL     String    @unique @db.VarChar(255)

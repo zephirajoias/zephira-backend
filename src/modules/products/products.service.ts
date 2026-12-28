@@ -15,6 +15,9 @@ export class ProductsService {
 
     const where: any = {
       SN_ATIVO: 'S',
+      // Esgotado some da vitrine (continua no banco e no admin). Peça sem
+      // nenhuma variação com estoque não aparece pra cliente.
+      VARIACOES_PRODUTO: { some: { QT_ESTOQUE: { gt: 0 } } },
     };
 
     if (categoriaSlug) {
@@ -221,6 +224,7 @@ export class ProductsService {
     const skip = (page - 1) * limit;
     const where = {
       SN_ATIVO: 'S',
+      VARIACOES_PRODUTO: { some: { QT_ESTOQUE: { gt: 0 } } },
       PRODUTOS_CATEGORIA: { some: { CD_CATEGORIA: { in: categoriaIds } } },
     };
 

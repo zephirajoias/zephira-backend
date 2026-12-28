@@ -12,6 +12,7 @@ import { PedidosController } from './controllers/pedidos.controller';
 import { ProdutosController } from './controllers/produtos.controller';
 import { PromocoesController } from './controllers/promocoes.controller';
 import { TagsController } from './controllers/tags.controller';
+import { VendasPresenciaisController } from './controllers/vendas-presenciais.controller';
 import { AdminService } from './services/admin.service';
 import { CategoriasService } from './services/categorias.service';
 import { ConfiguracoesService } from './services/configuracoes.service';
@@ -19,6 +20,7 @@ import { PedidosService } from './services/pedidos.service';
 import { ProdutosService } from './services/produtos.service';
 import { PromocoesService } from './services/promocoes.service';
 import { TagsService } from './services/tags.service';
+import { VendasPresenciaisService } from './services/vendas-presenciais.service';
 import { AdminJwtStrategy } from './strategies/admin-jwt.strategy';
 import { GoogleAdminStrategy } from './strategies/google-admin.strategy';
 
@@ -47,6 +49,7 @@ import { GoogleAdminStrategy } from './strategies/google-admin.strategy';
     ConfiguracoesPublicasController,
     PedidosController,
     TagsController,
+    VendasPresenciaisController,
   ],
   providers: [
     EmailService,
@@ -59,6 +62,7 @@ import { GoogleAdminStrategy } from './strategies/google-admin.strategy';
     ConfiguracoesService,
     PedidosService,
     TagsService,
+    VendasPresenciaisService,
   ],
 })
 export class AdminModule {}

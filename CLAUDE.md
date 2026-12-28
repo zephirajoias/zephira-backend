@@ -770,6 +770,9 @@ leitura.
 `2026-11-05-brinde-minimo.sql` já rodaram em produção (confirmado via
 `information_schema.columns` direto no container). Falta rodar:
 
+- `prisma/sql/2026-12-28-vendas-presenciais.sql` — tabela `VENDAS_PRESENCIAIS`
+  (aba Vendas). Rodar **antes** de usar a aba; o resto do site não depende dela.
+
 - `prisma/sql/2026-11-11-desconto-pix.sql` — `VL_DESCONTO_PIX_PERCENTUAL`
   (ver seção "Desconto no Pix (visual)"). Sem ela, salvar Configurações
   Gerais cai no fallback de `CAMPOS_ESTAVEIS` (perde só esse campo) e a
@@ -856,6 +859,45 @@ avisos, sem reformatar arquivo nenhum. O que sobra é real e está assim
   propósito).
 
 Não usar `eslint-disable` em massa pra zerar isso.
+
+## Esgotado some da vitrine (2026-12-28)
+
+`ProductsService.listaProdutos` (home, busca, sitemap) e `buscaCategoriaPorSlug`
+só devolvem peça com alguma variação com `QT_ESTOQUE > 0` (o `count` da
+paginação usa o mesmo filtro). A peça **não é apagada**: continua no banco e no
+admin, e volta sozinha quando o estoque é reposto. O link direto
+(`buscaProdutoPorSlug`) continua abrindo, com o aviso de esgotado, pra não
+quebrar link já compartilhado. A vitrine tem cache de ~1 min (Cloudflare).
+
+## Vendas presenciais e importação de planilha (2026-12-28)
+
+Aba **Vendas** do admin (`apps/admin/src/app/(admin)/vendas`), API em
+`admin/vendas-presenciais` (`VendasPresenciaisController/Service`). Tabela
+`VENDAS_PRESENCIAIS` (migração `prisma/sql/2026-12-28-vendas-presenciais.sql`,
+**só cria tabela nova**). Situações: `RECEBIDO`, `PENDENTE`, `TROCA`,
+`CANCELADA`. Valor de troca pode ser negativo; **troca e pendente não entram
+no total "recebido"** (decisão a confirmar com a loja). Aba "Resumo" junta
+pedidos do site pagos (`PAGO`/`PROCESSANDO`/`ENVIADO`/`ENTREGUE`, pelo mês de
+`TS_CRIACAO`) com as vendas presenciais recebidas, mês a mês.
+
+- Venda lançada à mão pode ser ligada a uma peça do catálogo
+  (`CD_VARIACAO` + `BL_BAIXAR_ESTOQUE='S'`): baixa o estoque com `updateMany ...
+  QT_ESTOQUE >= qtd` na mesma transação. Excluir ou cancelar devolve o estoque
+  uma vez só (`BL_BAIXOU_ESTOQUE` vira `'N'`). Venda cancelada não reabre.
+- **Importação**: o admin lê o .xlsx/.csv no navegador
+  (`apps/admin/src/lib/planilha-vendas.ts`, `read-excel-file` + `papaparse`), o
+  usuário confere o mapeamento das colunas e manda as linhas em levas de 150 pra
+  `POST importar` (`?simular=1` só confere, sem gravar). A limpeza de cada valor
+  ("R$ 49,09", datas, "A Pagar") é no servidor: `src/common/vendas-planilha.ts`
+  (testado). A mesma planilha enviada de novo **não duplica** (chave única por
+  linha, `DS_CHAVE_IMPORTACAO`), e a importação inteira pode ser desfeita pelo
+  lote (`DELETE importacoes/:lote`). **Importar histórico nunca mexe no estoque.**
+- Colunas da planilha da loja: ID, Data, Produto, Código, Cliente, Qtd, Valor
+  Total, Parcelas, Forma / Situação (Pago/A Pagar/Troca), Valor Unitário, Status
+  (Recebido/Pendente/Troca), Mês, Ano, Observações. Sem Data usa Mês/Ano (dia 1);
+  sem nenhum dos dois fica "sem data". Não há coluna de forma de pagamento.
+- O Dockerfile do admin usa `pnpm install --frozen-lockfile`: ao deployar,
+  mandar `package.json` e `pnpm-lock.yaml` junto.
 
 ## Colar personalizável (2026-12-03)
 
