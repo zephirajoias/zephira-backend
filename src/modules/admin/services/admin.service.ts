@@ -672,7 +672,9 @@ LIMIT 5;`;
       }>
     >`SELECT
     P."NM_PRODUTO",
-    SUM(IP."QT_ITEM") AS qt_total_vendida,
+    -- SUM de inteiro volta como bigint, que o JSON não sabe serializar
+    -- (a rota respondia 500). Convertido aqui e de novo no código abaixo.
+    SUM(IP."QT_ITEM")::int AS qt_total_vendida,
     (SELECT IMG."DS_URL" FROM "Zephira"."IMAGENS_PRODUTO" IMG
       WHERE IMG."CD_PRODUTO" = P."CD_PRODUTO" AND IMG."CD_VARIACAO" IS NULL
       ORDER BY IMG."SN_PRINCIPAL" DESC, IMG."NR_ORDEM" ASC
@@ -695,7 +697,10 @@ ORDER BY
 LIMIT
     1;`;
 
-    return maisVendido;
+    return maisVendido.map((linha) => ({
+      ...linha,
+      qt_total_vendida: Number(linha.qt_total_vendida),
+    }));
   }
 
   async estoqueBaixo(): Promise<any[]> {

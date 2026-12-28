@@ -32,6 +32,19 @@ describe('AdminService', () => {
     prisma = module.get<PrismaService>(PrismaService);
   });
 
+  it('produto mais vendido responde em JSON mesmo quando o banco devolve bigint', async () => {
+    // O Postgres devolve SUM(inteiro) como bigint e o JSON não serializa
+    // bigint (a rota respondia 500).
+    (mockPrismaService as any).$queryRaw = jest.fn(async () => [
+      { nm_produto: 'Colar', qt_total_vendida: BigInt(7), DS_IMAGEM_THUMB: null },
+    ]);
+
+    const r = await service.produtoMaisVendido();
+
+    expect(() => JSON.stringify(r)).not.toThrow();
+    expect(r[0].qt_total_vendida).toBe(7);
+  });
+
   it('cria admin com sucesso, gravando só o hash da senha', async () => {
     const dto = {
       NM_USUARIO: 'Administrador Teste',
